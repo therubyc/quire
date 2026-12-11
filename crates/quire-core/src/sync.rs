@@ -169,6 +169,8 @@ pub fn sync(store: &Store, days: u32, limit: usize, force: bool, progress: Progr
             snippet: snippets.get(&m.id).map(String::as_str).unwrap_or(""),
             status: v.as_str(),
             feat: &feat,
+            unsub: m.headers.get("list-unsubscribe").map(String::as_str).unwrap_or(""),
+            unsub_post: m.headers.get("list-unsubscribe-post").map(String::as_str).unwrap_or(""),
         })?;
         match v {
             Verdict::Stapel => report.stapel += 1,

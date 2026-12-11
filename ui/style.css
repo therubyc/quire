@@ -141,3 +141,32 @@ body[data-theme=night] .row button.on{color:#10201A}
 #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--paper);padding:10px 18px;border-radius:12px;z-index:20;max-width:80vw}
 
 @media (max-width:1100px){#app{grid-template-columns:200px 300px 1fr}}
+
+.searchrow{display:flex;gap:8px}.searchrow input{flex:1;min-width:0}
+.searchrow button,#selbar button{background:none;border:1px solid var(--line);border-radius:10px;padding:6px 12px;white-space:nowrap}
+.item[draggable=true]{cursor:grab}
+.item.sel{background:var(--sel)}
+.item .chk{position:absolute;left:14px;top:16px;width:16px;height:16px;accent-color:var(--ink)}
+#list-col.selecting .item{padding-left:42px}
+#list-col.selecting .item.unread::before{display:none}
+.chip.unsub{background:#E9D3CE;color:#6B2A20;font-size:11px;border-radius:999px;padding:3px 9px}
+#selbar{display:flex;gap:8px;align-items:center;padding:10px 14px;border-top:1px solid var(--line);background:var(--side)}
+#sel-count{flex:1;font-size:13px}
+button.danger{background:#9C3B2E!important;color:#fff!important;border-color:#9C3B2E!important}
+.navitem.drop{background:var(--sel);outline:2px dashed var(--ink);outline-offset:-2px}
+.navitem.newtag{color:var(--muted);border:1px dashed var(--line)}
+.suggest{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0 2px;font-size:12px;color:var(--muted)}
+.tag.sug{background:none;border:1px dashed var(--muted);cursor:pointer}
+.tag.sug:hover{background:var(--sel)}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;z-index:30}
+.dialog{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px 24px;width:min(520px,92vw);max-height:80vh;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.dialog h3{margin:0;font-family:"Cormorant Garamond",serif;font-size:26px}
+#m-btns{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px}
+#m-btns button{background:none;border:1px solid var(--line);border-radius:10px;padding:9px 16px}
+#m-btns button.primary{background:var(--ink);color:#F5F1EA;border:0}
+.dialog ul{margin:0;padding-left:18px;line-height:1.6}
+.dialog .res{display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.dialog .res span{flex:1}
+.dialog .res button{background:none;border:1px solid var(--line);border-radius:8px;padding:4px 10px}
+
+.searchrow button.on{background:var(--sel);font-weight:600}

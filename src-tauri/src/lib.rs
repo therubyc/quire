@@ -1,6 +1,7 @@
 //! Quire – Desktop-Hülle (Tauri). Die Logik liegt in `quire-core`.
 
 use quire_core::store::{MessageFull, MessageRow, Store};
+use quire_core::unsub::{self, Outcome};
 use quire_core::{gmail, sync};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -42,7 +43,11 @@ fn status(state: State<AppState>) -> CmdResult<Value> {
         .map(|(status, total, unread)| json!({"status": status, "total": total, "unread": unread}))
         .collect();
     let tags: Vec<Value> = s.all_tags()?.into_iter().map(|(t, n)| json!({"tag": t, "count": n})).collect();
+    let [(tagged, tagged_unread), (untagged, untagged_unread)] = s.tag_counts()?;
     Ok(json!({
+        "tagged": {"total": tagged, "unread": tagged_unread},
+        "untagged": {"total": untagged, "unread": untagged_unread},
+        "unsubscribed": s.unsubscribed()?,
         "hasCredentials": s.get_setting("client_id").is_some(),
         "signedIn": gmail::is_signed_in(s),
         "counts": counts,
@@ -172,6 +177,53 @@ fn add_tag(state: State<AppState>, id: String, tag: String, whole_sender: Option
     Ok(())
 }
 
+/// Vor dem Taggen: wie viele Mails hat der Absender, und gilt der Tag schon für alle?
+#[tauri::command]
+fn sender_tag_info(state: State<AppState>, addr: String, tag: String) -> CmdResult<Value> {
+    let (total, without, rule) = state.store.sender_tag_info(&addr, tag.trim())?;
+    Ok(json!({"total": total, "without": without, "rule": rule}))
+}
+
+/// Tags, die der Absender sonst schon hat (für Vorschläge).
+#[tauri::command]
+fn sender_tags(state: State<AppState>, addr: String) -> CmdResult<Vec<String>> {
+    state.store.sender_tags_of(&addr)
+}
+
+/// Bestellt die Newsletter dieser Absender ab (soweit die Mails Abmelde-Header haben).
+/// Ergebnis je Absender: done | browser | mailto | none | nodata.
+#[tauri::command]
+async fn unsubscribe_senders(state: State<'_, AppState>, addrs: Vec<String>) -> CmdResult<Vec<Value>> {
+    let store = state.store.clone();
+    blocking(move || {
+        let mut out = Vec::new();
+        for addr in addrs {
+            let r = match store.unsub_headers(&addr) {
+                None => json!({"addr": addr, "result": "nodata"}),
+                Some((h, post)) => match unsub::unsubscribe(&h, &post) {
+                    Ok(Outcome::Done) => {
+                        store.mark_unsubscribed(&addr, "auto")?;
+                        json!({"addr": addr, "result": "done"})
+                    }
+                    Ok(Outcome::Browser(url)) => json!({"addr": addr, "result": "browser", "url": url}),
+                    Ok(Outcome::Mailto(url)) => json!({"addr": addr, "result": "mailto", "url": url}),
+                    Ok(Outcome::None) => json!({"addr": addr, "result": "none"}),
+                    Err(e) => json!({"addr": addr, "result": "error", "error": e}),
+                },
+            };
+            out.push(r);
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// Der Nutzer hat die Abmeldung im Browser/Mailprogramm selbst erledigt.
+#[tauri::command]
+fn confirm_unsubscribed(state: State<AppState>, addr: String) -> CmdResult<()> {
+    state.store.mark_unsubscribed(&addr, "manual")
+}
+
 #[tauri::command]
 fn remove_tag(state: State<AppState>, id: String, tag: String) -> CmdResult<()> {
     state.store.remove_tag(&id, &tag)
@@ -234,6 +286,10 @@ pub fn run() {
             decide_sender,
             add_tag,
             remove_tag,
+            sender_tag_info,
+            sender_tags,
+            unsubscribe_senders,
+            confirm_unsubscribed,
             add_highlight,
             delete_highlight,
             all_highlights,

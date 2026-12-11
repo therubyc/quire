@@ -66,6 +66,9 @@ pub struct NewMessage<'a> {
     pub status: &'a str,
     /// Merkmale, die zur Einordnung geführt haben (JSON), für die Auswertung.
     pub feat: &'a str,
+    /// Rohwerte der Abmelde-Header (leer, wenn es keine gibt).
+    pub unsub: &'a str,
+    pub unsub_post: &'a str,
 }
 
 const SCHEMA: &str = "
@@ -81,6 +84,7 @@ CREATE TABLE IF NOT EXISTS sender_tags(addr TEXT NOT NULL, tag TEXT NOT NULL, PR
 CREATE TABLE IF NOT EXISTS highlights(
   id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id TEXT NOT NULL, text TEXT NOT NULL,
   color TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS unsubscribed(addr TEXT PRIMARY KEY, at INTEGER NOT NULL, how TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
@@ -97,6 +101,8 @@ impl Store {
         conn.execute_batch(SCHEMA).map_err(err)?;
         // Ältere Datenbanken (v0.1) kennen die Spalte noch nicht; Fehler = gibt es schon.
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN feat TEXT", []);
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN unsub TEXT", []);
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN unsub_post TEXT", []);
         Ok(Store { db: Arc::new(Mutex::new(conn)) })
     }
 
@@ -291,10 +297,11 @@ impl Store {
     pub fn insert_message(&self, m: &NewMessage) -> Result<()> {
         self.c()
             .execute(
-                "INSERT INTO messages(id,addr,name,subject,received,snippet,status,feat)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-                 ON CONFLICT(id) DO UPDATE SET status=?7, snippet=?6, name=?3, subject=?4, feat=?8",
-                params![m.id, m.addr, m.name, m.subject, m.received, m.snippet, m.status, m.feat],
+                "INSERT INTO messages(id,addr,name,subject,received,snippet,status,feat,unsub,unsub_post)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                 ON CONFLICT(id) DO UPDATE SET status=?7, snippet=?6, name=?3, subject=?4, feat=?8,
+                   unsub=COALESCE(NULLIF(?9,''), unsub), unsub_post=COALESCE(NULLIF(?10,''), unsub_post)",
+                params![m.id, m.addr, m.name, m.subject, m.received, m.snippet, m.status, m.feat, m.unsub, m.unsub_post],
             )
             .map_err(err)?;
         // Standard-Tags des Absenders übernehmen
@@ -329,7 +336,10 @@ impl Store {
             let mut st = c
                 .prepare(
                     "SELECT id,addr,name,subject,received,snippet,status,read,words FROM messages
-                     WHERE status=?1 AND (?2 IS NULL OR id IN (SELECT msg_id FROM tags WHERE tag=?2))
+                     WHERE (CASE WHEN ?1 IN ('getaggt','ungetaggt') THEN status='stapel' ELSE status=?1 END)
+                       AND (?1 != 'getaggt' OR id IN (SELECT msg_id FROM tags))
+                       AND (?1 != 'ungetaggt' OR id NOT IN (SELECT msg_id FROM tags))
+                       AND (?2 IS NULL OR id IN (SELECT msg_id FROM tags WHERE tag=?2))
                      ORDER BY received DESC LIMIT 500",
                 )
                 .map_err(err)?;
@@ -425,6 +435,83 @@ impl Store {
             .map_err(err)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+    }
+
+
+    /// (getaggt, ungetaggt) im Lesestapel, jeweils (gesamt, ungelesen).
+    pub fn tag_counts(&self) -> Result<[(i64, i64); 2]> {
+        let c = self.c();
+        let q = |not: &str| -> Result<(i64, i64)> {
+            c.query_row(
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN read=0 THEN 1 ELSE 0 END),0) FROM messages
+                     WHERE status='stapel' AND id {not} IN (SELECT msg_id FROM tags)"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(err)
+        };
+        Ok([q("")?, q("NOT")?])
+    }
+
+    /// Für die Rückfrage „alle Mails dieses Absenders?“: (alle Mails, Mails ohne diesen Tag, Absender hat den Tag schon als Standard).
+    pub fn sender_tag_info(&self, addr: &str, tag: &str) -> Result<(i64, i64, bool)> {
+        let c = self.c();
+        let total: i64 = c.query_row("SELECT COUNT(*) FROM messages WHERE addr=?1", [addr], |r| r.get(0)).map_err(err)?;
+        let without: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE addr=?1 AND id NOT IN (SELECT msg_id FROM tags WHERE tag=?2)",
+                params![addr, tag],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let rule: bool = c
+            .query_row("SELECT COUNT(*) FROM sender_tags WHERE addr=?1 AND tag=?2", params![addr, tag], |r| r.get::<_, i64>(0))
+            .map_err(err)?
+            > 0;
+        Ok((total, without, rule))
+    }
+
+    /// Tags, die dieser Absender sonst schon hat (für Vorschläge).
+    pub fn sender_tags_of(&self, addr: &str) -> Result<Vec<String>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT t.tag FROM tags t JOIN messages m ON m.id=t.msg_id WHERE m.addr=?1 GROUP BY t.tag ORDER BY COUNT(*) DESC")
+            .map_err(err)?;
+        let rows = st.query_map([addr], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Neueste gespeicherte Abmelde-Header dieses Absenders: (List-Unsubscribe, List-Unsubscribe-Post).
+    pub fn unsub_headers(&self, addr: &str) -> Option<(String, String)> {
+        self.c()
+            .query_row(
+                "SELECT unsub, COALESCE(unsub_post,'') FROM messages WHERE addr=?1 AND unsub IS NOT NULL AND unsub!=''
+                 ORDER BY received DESC LIMIT 1",
+                [addr],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn mark_unsubscribed(&self, addr: &str, how: &str) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO unsubscribed(addr,at,how) VALUES(?1,?2,?3) ON CONFLICT(addr) DO UPDATE SET at=?2, how=?3",
+                params![addr, Utc::now().timestamp(), how],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn unsubscribed(&self) -> Result<Vec<String>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT addr FROM unsubscribed").map_err(err)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
 
     // --- Markierungen -----------------------------------------------------------
@@ -590,7 +677,7 @@ mod tests {
     use super::*;
 
     fn msg<'a>(id: &'a str, addr: &'a str, status: &'a str) -> NewMessage<'a> {
-        NewMessage { id, addr, name: "N", subject: "S", received: 100, snippet: "", status, feat: "{}" }
+        NewMessage { id, addr, name: "N", subject: "S", received: 100, snippet: "", status, feat: "{}", unsub: "", unsub_post: "" }
     }
 
     #[test]

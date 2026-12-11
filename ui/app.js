@@ -17,12 +17,14 @@ const el = (tag, props = {}, ...kids) => {
 
 const STATUS = {
   stapel: { label: "Lesestapel", dot: "#2E4A3F" },
+  getaggt: { label: "Getaggt", dot: "#4F6D9A" },
+  ungetaggt: { label: "Nicht getaggt", dot: "#8A6BA8" },
   zu_pruefen: { label: "Zu prüfen", dot: "#B07A22" },
   ignorieren: { label: "Ignoriert", dot: "#9A948A" },
 };
 
 function loadSettings() {
-  const base = { font: "Newsreader", size: 19, width: 680, theme: "paper", images: true, v: 2 };
+  const base = { font: "Newsreader", size: 19, width: 680, theme: "paper", images: true, adblock: true, v: 2 };
   let stored = {};
   try { stored = JSON.parse(localStorage.getItem("quire.settings") || "{}"); } catch { /* leer */ }
   // Ältere Versionen haben „Bilder aus“ mitgespeichert, ohne dass es eine Entscheidung war.
@@ -38,6 +40,8 @@ const state = {
   current: null,      // geöffnete Mail { message, highlights }
   rawHtml: "",
   senderTab: "zu_pruefen",
+  selecting: false,
+  selected: new Set(), // Mail-IDs im Auswahlmodus
   settings: loadSettings(),
 };
 
@@ -58,6 +62,22 @@ async function call(cmd, args) {
     toast(String(e), 6000);
     throw e;
   }
+}
+
+// Einfacher Dialog: gibt den `value` des gewählten Knopfs zurück (Esc / Klick daneben: null).
+function modal(title, body, buttons) {
+  return new Promise((resolve) => {
+    const box = $("#modal");
+    const done = (v) => { box.hidden = true; document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } };
+    $("#m-title").textContent = title;
+    $("#m-body").replaceChildren(...[].concat(body).filter(Boolean));
+    $("#m-btns").replaceChildren(...buttons.map((b) => el("button", { class: b.primary ? "primary" : b.danger ? "danger" : "", text: b.label, onclick: () => done(b.value === undefined ? b.label : (typeof b.value === "function" ? b.value() : b.value)) })));
+    box.onmousedown = (e) => { if (e.target === box) done(null); };
+    document.addEventListener("keydown", onKey, true);
+    box.hidden = false;
+    $("#m-btns button.primary, #m-btns button")?.focus();
+  });
 }
 
 // HTML-Zeichen wie &#39; in Vorschautexten (Gmail liefert sie so) in normalen Text verwandeln.
@@ -95,6 +115,7 @@ function applySettings() {
   $("#width").value = s.width;
   $("#theme").value = s.theme;
   $("#images").checked = s.images;
+  $("#adblock").checked = s.adblock;
 }
 
 function bindSettings() {
@@ -104,6 +125,7 @@ function bindSettings() {
   $("#width").oninput = (e) => { state.settings.width = +e.target.value; applySettings(); save(); };
   $("#theme").onchange = (e) => { state.settings.theme = e.target.value; applySettings(); save(); };
   $("#images").onchange = (e) => { state.settings.images = e.target.checked; save(); renderBody(); };
+  $("#adblock").onchange = (e) => { state.settings.adblock = e.target.checked; save(); renderBody(); };
 }
 
 // --- Start / Anmeldung -----------------------------------------------------------------------
@@ -209,11 +231,13 @@ $("#export").onclick = async () => {
 
 function renderSide() {
   const counts = Object.fromEntries((state.status.counts || []).map((c) => [c.status, c]));
+  counts.getaggt = state.status.tagged;
+  counts.ungetaggt = state.status.untagged;
   const panelOpen = !$("#panel").hidden;
   $("#nav").replaceChildren(
     ...Object.entries(STATUS).map(([key, meta]) => {
       const c = counts[key];
-      const n = key === "stapel" ? c?.unread ?? 0 : c?.total ?? 0;
+      const n = ["stapel", "getaggt", "ungetaggt"].includes(key) ? c?.unread ?? 0 : c?.total ?? 0;
       return el("button", {
         class: "navitem" + (state.view === key && !state.tag && !panelOpen ? " active" : ""),
         onclick: () => { state.view = key; state.tag = null; closePanel(); loadList(); renderSide(); },
@@ -222,11 +246,19 @@ function renderSide() {
   );
   $("#tag-nav").replaceChildren(
     ...(state.status.tags || []).map((t) =>
-      el("button", {
+      dropTarget(el("button", {
         class: "navitem" + (state.tag === t.tag && !panelOpen ? " active" : ""),
         onclick: () => { state.view = "stapel"; state.tag = t.tag; closePanel(); loadList(); renderSide(); },
-      }, el("span", { class: "dot" }), el("span", { class: "lbl", text: t.tag }), el("span", { class: "n", text: t.count }))
-    )
+      }, el("span", { class: "dot" }), el("span", { class: "lbl", text: t.tag }), el("span", { class: "n", text: t.count })), (row) => assignTag(row, t.tag))
+    ),
+    dropTarget(el("button", { class: "navitem newtag", title: "Mail hierher ziehen, um einen neuen Tag anzulegen" }, el("span", { class: "lbl", text: "+ Neuer Tag (Mail hierher ziehen)" })),
+      async (row) => {
+        const input = el("input", { placeholder: "Name des Tags", spellcheck: "false" });
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") $("#m-btns button.primary")?.click(); });
+        setTimeout(() => input.focus(), 0);
+        const ok = await modal("Neuer Tag", input, [{ label: "Abbrechen", value: null }, { label: "Anlegen", primary: true, value: () => input.value.trim() }]);
+        if (ok) assignTag(row, ok);
+      })
   );
   const ls = state.status.lastSync;
   if (ls && !$("#sync-info").textContent) {
@@ -237,6 +269,7 @@ function renderSide() {
 async function loadList() {
   state.list = await call("list_messages", { status: state.view, tag: state.tag });
   $("#list-title").textContent = state.tag ? `# ${state.tag}` : STATUS[state.view].label;
+  state.selected = new Set([...state.selected].filter((id) => state.list.some((m) => m.id === id)));
   renderList();
 }
 
@@ -247,23 +280,143 @@ function renderList() {
     .filter((m) => !q || (m.subject + m.name + m.snippet).toLowerCase().includes(q));
   const box = $("#list");
   if (!rows.length) {
-    box.replaceChildren(el("p", { class: "empty", text: state.view === "zu_pruefen" ? "Nichts zu prüfen." : q ? "Keine Treffer." : "Noch nichts da. Klicke links auf „Jetzt abgleichen“." }));
+    const none = { zu_pruefen: "Nichts zu prüfen.", getaggt: "Noch keine Mail mit Tag. Ziehe eine Mail auf einen Tag links.", ungetaggt: "Alles hat einen Tag." }[state.view];
+    box.replaceChildren(el("p", { class: "empty", text: q ? "Keine Treffer." : none || "Noch nichts da. Klicke links auf „Jetzt abgleichen“." }));
+    renderSelBar();
     return;
   }
+  const unsubbed = new Set(state.status.unsubscribed || []);
+  $("#list-col").classList.toggle("selecting", state.selecting);
   box.replaceChildren(
     ...rows.map((m) =>
       el("button", {
-        class: "item" + (m.read ? "" : " unread") + (state.current?.message.row.id === m.id ? " active" : ""),
+        class: "item" + (m.read ? "" : " unread") + (state.current?.message.row.id === m.id ? " active" : "") + (state.selected.has(m.id) ? " sel" : ""),
         "data-id": m.id,
-        onclick: () => openMessage(m.id),
+        draggable: "true",
+        onclick: () => (state.selecting ? toggleSelect(m.id) : openMessage(m.id)),
+        ondragstart: (e) => {
+          e.dataTransfer.setData("text/plain", m.id);
+          e.dataTransfer.effectAllowed = "copy";
+          state.drag = m;
+          document.body.classList.add("dragging");
+        },
+        ondragend: () => { state.drag = null; document.body.classList.remove("dragging"); },
       },
+        state.selecting ? el("input", { type: "checkbox", class: "chk", tabindex: "-1", ...(state.selected.has(m.id) ? { checked: "" } : {}) }) : null,
         el("div", { class: "from" }, el("span", { text: m.name || m.addr }), el("span", { text: fmtDate(m.received) })),
         el("div", { class: "subj", text: m.subject || "(ohne Betreff)" }),
         el("div", { class: "snip", text: m.snippet }),
-        m.tags.length ? el("div", { class: "tags" }, m.tags.map((t) => el("span", { class: "tag", text: t }))) : null
+        m.tags.length || unsubbed.has(m.addr) ? el("div", { class: "tags" }, m.tags.map((t) => el("span", { class: "tag", text: t })), unsubbed.has(m.addr) ? el("span", { class: "chip unsub", text: "abbestellt" }) : null) : null
       )
     )
   );
+  renderSelBar();
+}
+
+// --- Ziehen auf Tags ---------------------------------------------------------------------------
+
+function dropTarget(node, onDrop) {
+  node.addEventListener("dragover", (e) => { if (state.drag) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; node.classList.add("drop"); } });
+  node.addEventListener("dragleave", () => node.classList.remove("drop"));
+  node.addEventListener("drop", (e) => {
+    e.preventDefault();
+    node.classList.remove("drop");
+    const row = state.drag;
+    state.drag = null;
+    if (row) onDrop(row);
+  });
+  return node;
+}
+
+// Tag setzen; wenn der Absender weitere Mails (oder noch keinen Standard-Tag) hat, wird gefragt.
+async function assignTag(row, rawTag, { silent = false } = {}) {
+  const tag = rawTag.trim();
+  if (!tag) return;
+  if (row.tags.includes(tag) && silent) return;
+  const info = await call("sender_tag_info", { addr: row.addr, tag });
+  let all = false;
+  if (!info.rule) {
+    const who = row.name || row.addr;
+    const others = info.without - (row.tags.includes(tag) ? 0 : 1);
+    const choice = await modal(`„${tag}“ für alle Mails von ${who}?`,
+      el("p", { class: "muted", text: others > 0
+        ? `${who} hat ${info.total} Mails bei Quire (${others} weitere ohne diesen Tag). Soll ${others === 1 ? "sie" : "sie alle"} und jede künftige Ausgabe ebenfalls „${tag}“ bekommen?`
+        : `Soll auch jede künftige Ausgabe von ${who} automatisch „${tag}“ bekommen?` }),
+      [{ label: "Abbrechen", value: null }, { label: "Nur diese Mail", value: "one" }, { label: `Alle von ${who}`, value: "all", primary: true }]);
+    if (!choice) return;
+    all = choice === "all";
+  }
+  await call("add_tag", { id: row.id, tag, wholeSender: all ? row.addr : null });
+  toast(all ? `„${tag}“ gilt jetzt für alle Mails von ${row.name || row.addr}.` : `„${tag}“ gesetzt.`);
+  if (state.current?.message.row.id === row.id && !state.current.message.row.tags.includes(tag)) state.current.message.row.tags.push(tag);
+  await refreshStatus();
+  await loadList();
+  if (state.current) renderTags();
+}
+
+// --- Auswahl & Abbestellen ---------------------------------------------------------------------
+
+function toggleSelect(id) {
+  state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
+  renderList();
+}
+function renderSelBar() {
+  $("#selbar").hidden = !state.selecting;
+  $("#select-toggle").classList.toggle("on", state.selecting);
+  const addrs = new Set(state.list.filter((m) => state.selected.has(m.id)).map((m) => m.addr));
+  $("#sel-count").textContent = state.selected.size ? `${state.selected.size} Mails von ${addrs.size} Absendern` : "Mails markieren";
+  $("#sel-unsub").disabled = !state.selected.size;
+}
+$("#select-toggle").onclick = () => {
+  state.selecting = !state.selecting;
+  if (!state.selecting) state.selected.clear();
+  renderList();
+};
+$("#sel-done").onclick = () => { state.selecting = false; state.selected.clear(); renderList(); };
+$("#sel-all").onclick = () => {
+  const visible = [...document.querySelectorAll("#list .item")].map((i) => i.dataset.id);
+  const allOn = visible.every((id) => state.selected.has(id));
+  visible.forEach((id) => (allOn ? state.selected.delete(id) : state.selected.add(id)));
+  renderList();
+};
+$("#sel-unsub").onclick = async () => {
+  const bySender = new Map();
+  state.list.filter((m) => state.selected.has(m.id)).forEach((m) => bySender.set(m.addr, m.name || m.addr));
+  const ok = await modal(`${bySender.size} Newsletter abbestellen?`, [
+    el("p", { class: "muted", text: "Quire meldet diese Absender über den Abmelde-Link in ihren Mails ab. Das lässt sich nicht rückgängig machen." }),
+    el("ul", {}, [...bySender].map(([addr, name]) => el("li", { text: `${name} (${addr})` }))),
+  ], [{ label: "Abbrechen", value: false }, { label: "Jetzt abbestellen", danger: true, value: true }]);
+  if (!ok) return;
+  toast("Bestellt ab …", 20000);
+  const results = await call("unsubscribe_senders", { addrs: [...bySender.keys()] });
+  $("#toast").hidden = true;
+  await showUnsubResults(results, bySender);
+  state.selecting = false;
+  state.selected.clear();
+  await refreshStatus();
+  await loadList();
+};
+
+async function showUnsubResults(results, names) {
+  const nm = (a) => names.get(a) || a;
+  const done = results.filter((r) => r.result === "done");
+  const manual = results.filter((r) => r.result === "browser" || r.result === "mailto");
+  const failed = results.filter((r) => !["done", "browser", "mailto"].includes(r.result));
+  const why = { nodata: "keine Abmelde-Info gespeichert (einmal „Neu einordnen“ ausführen)", none: "bietet keine Abmeldung an", error: "Anfrage fehlgeschlagen" };
+  const body = [
+    done.length ? el("p", { text: `✓ Automatisch abbestellt: ${done.map((r) => nm(r.addr)).join(", ")}` }) : null,
+    manual.length ? el("p", { class: "muted", text: "Diese Absender wollen eine Bestätigung von dir. Öffnen, dort abschicken, dann „Erledigt“:" }) : null,
+    ...manual.map((r) => {
+      const row = el("div", { class: "res" }, el("span", { text: `${nm(r.addr)} · ${r.result === "mailto" ? "per E-Mail" : "im Browser"}` }));
+      row.append(
+        el("button", { text: "Öffnen", onclick: () => invoke("open_external", { url: r.url }).catch((e) => toast(String(e))) }),
+        el("button", { text: "Erledigt", onclick: async (e) => { await call("confirm_unsubscribed", { addr: r.addr }); e.target.textContent = "✓"; e.target.disabled = true; } })
+      );
+      return row;
+    }),
+    failed.length ? el("p", { class: "muted", text: "Nicht möglich: " + failed.map((r) => `${nm(r.addr)} – ${why[r.result] || r.result}`).join("; ") }) : null,
+  ];
+  await modal("Abbestellen", body, [{ label: "Schließen", primary: true, value: true }]);
 }
 $("#search").oninput = renderList;
 
@@ -326,6 +479,42 @@ function renderFix() {
   };
 }
 
+// Werbeblocker: bekannte Werbe-/Tracking-Domains, Anzeigen-Beschriftungen und typische Banner-Formate.
+const AD_HOSTS = /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.[a-z.]+|g\.doubleclick\.net|criteo\.(com|net)|taboola\.com|outbrain\.com|adform\.net|adnxs\.com|smartadserver\.com|rubiconproject\.com|pubmatic\.com|openx\.net|amazon-adsystem\.com|adition\.com|advertising\.com|yieldlab\.net|teads\.tv|zemanta\.com|revcontent\.com|mgid\.com|ligatus\.com|sovrn\.com|adsrvr\.org|bidswitch\.net|casalemedia\.com|moatads\.com|2mdn\.net|serving-sys\.com|adroll\.com|quantserve\.com|scorecardresearch\.com)$/i;
+const AD_PATH = /\/(ads?|adserver|adserv|banner|banners|sponsor|sponsored|advert|advertisement)[\/._?-]|[?&](utm_medium=(cpc|paid|display|banner)|adid=|ad_id=)/i;
+const AD_LABEL = /^(anzeige|werbung|advertisement|advertorial|sponsored|sponsored content|promoted|bezahlte partnerschaft|in zusammenarbeit mit|ad|ads|anzeige\s*·.*)$/i;
+const AD_SIZES = [[300, 250], [728, 90], [320, 50], [300, 600], [970, 250], [160, 600], [468, 60], [336, 280], [320, 100], [970, 90]];
+
+function hostOf(url) { try { return new URL(url, "https://x.invalid").hostname; } catch { return ""; } }
+
+function blockAds(root) {
+  let n = 0;
+  const total = root.textContent.length;
+  const drop = (node) => { if (node?.isConnected) { node.remove(); n++; } };
+  // 1) Links und Bilder bekannter Werbedienste (auch Banner, die als Link um ein Bild liegen)
+  root.querySelectorAll("a[href]").forEach((a) => {
+    const href = a.getAttribute("href") || "";
+    if (AD_HOSTS.test(hostOf(href)) || (a.querySelector("img") && !a.textContent.trim() && AD_PATH.test(href))) drop(a);
+  });
+  root.querySelectorAll("img").forEach((img) => {
+    const src = img.getAttribute("src") || "";
+    const w = parseInt(img.getAttribute("width") || "", 10), h = parseInt(img.getAttribute("height") || "", 10);
+    const bannerSize = AD_SIZES.some(([bw, bh]) => w === bw && h === bh);
+    if (AD_HOSTS.test(hostOf(src)) || AD_PATH.test(src) || (bannerSize && img.closest("a") && !img.closest("a").textContent.trim())) drop(img.closest("a") || img);
+  });
+  root.querySelectorAll("iframe, ins, script, object, embed").forEach(drop);
+  // 2) Anzeigen-Blöcke: eine kurze Zeile „Anzeige“ / „Werbung“ markiert den Block darum
+  root.querySelectorAll("p, span, div, td, th, h6, small, em, strong, font, center").forEach((lab) => {
+    if (!lab.isConnected || lab.children.length > 1) return;
+    const t = lab.textContent.trim();
+    if (t.length > 40 || !AD_LABEL.test(t.replace(/[:.\s]+$/g, ""))) return;
+    const block = lab.closest("table, section, article, div") ;
+    if (block && block.textContent.trim().length < Math.min(600, total * 0.3) && block.querySelector("a, img") && !block.querySelector("h1, h2")) drop(block);
+    else drop(lab);
+  });
+  return n;
+}
+
 const TRACKER_URL = /\/(open|track|tracking|pixel|beacon|wf\/open)[\/.?]|[?&](open|track)=|\bpixel\b/i;
 
 function renderBody() {
@@ -352,6 +541,8 @@ function renderBody() {
       img.setAttribute("loading", "lazy");
     }
   });
+  const blocked = state.settings.adblock ? blockAds(tpl.content) : 0;
+  $("#adcount").textContent = blocked ? `(${blocked} entfernt)` : "";
   tpl.content.querySelectorAll("a").forEach((a) => a.setAttribute("data-link", a.getAttribute("href") || ""));
   body.replaceChildren(tpl.content);
   applyHighlights();
@@ -382,14 +573,52 @@ function renderTags() {
     el("input", { placeholder: "+ Tag", size: 10, class: "taginput", onkeydown: async (e) => {
       if (e.key !== "Enter" || !e.target.value.trim()) return;
       const tag = e.target.value.trim();
-      const all = e.shiftKey; // Umschalt+Enter: für alle Mails dieses Absenders
-      await call("add_tag", { id: m.id, tag, wholeSender: all ? m.addr : null });
-      if (!m.tags.includes(tag)) m.tags.push(tag);
-      renderTags(); refreshStatus(); loadList();
-      if (all) toast(`„${tag}“ gilt jetzt für alle Mails von ${m.name || m.addr}.`);
+      if (e.shiftKey) { // Umschalt+Enter: ohne Rückfrage für alle Mails dieses Absenders
+        await call("add_tag", { id: m.id, tag, wholeSender: m.addr });
+        if (!m.tags.includes(tag)) m.tags.push(tag);
+        renderTags(); refreshStatus(); loadList();
+        toast(`„${tag}“ gilt jetzt für alle Mails von ${m.name || m.addr}.`);
+      } else {
+        await assignTag(m, tag);
+      }
     } })
   );
-  box.querySelector("input").title = "Enter: Tag setzen · Umschalt+Enter: für alle Mails dieses Absenders";
+  box.querySelector("input").title = "Enter: Tag setzen (Quire fragt nach dem Absender) · Umschalt+Enter: direkt für alle Mails dieses Absenders";
+  renderSuggestions();
+}
+
+// Vorschläge: Tags, die der Absender schon hat, vorhandene Tags, die im Text vorkommen, und
+// häufige Stichwörter. Alles lokal, nichts verlässt das Gerät.
+const STOP = new Set(("Diese Dieser Dieses Diesen Dieser Dazu Damit Dafür Dabei Danach Doch Dann Denn Deine Deiner Dein Euch Eure Eurer Einen Einer Eines Einem Eine Haben Heute Immer Jetzt Jeder Jede Jedes Kann Kannst Können Machen Mehr Mein Meine Nach Nicht Noch Oder Schon Sein Seine Sich Sind Sondern Über Unser Unsere Viele Wenn Werden Wieder Wird Wurde Wurden Zwischen Hier Hallo Liebe Lieber Grüße Gruß Newsletter Abmelden Browser Online Anzeige Impressum Datenschutz Zeit Jahr Jahre Mail Link Links Kommentar Teilen Lesen Weiter Mehr Alle Auch Aber Als Bei Für Mit Von Und Wir Sie Der Die Das Den Dem Des Ein Ist Zum Zur Aus Nur Wie Was Wer Wo Sehr Ganz Gibt Gerade Neue Neuen Neuer Neues").split(/\s+/));
+
+async function suggestTags() {
+  const m = state.current.message.row;
+  const have = new Set(m.tags.map((t) => t.toLowerCase()));
+  const text = $("#body").textContent + " " + (decodeEntities(m.subject) + " ").repeat(3);
+  const lower = text.toLowerCase();
+  const out = [];
+  const add = (t, kind) => { if (t && !have.has(t.toLowerCase()) && !out.some((o) => o.tag.toLowerCase() === t.toLowerCase())) out.push({ tag: t, kind }); };
+  (await call("sender_tags", { addr: m.addr })).forEach((t) => add(t, "absender"));
+  (state.status.tags || []).forEach((t) => { if (lower.includes(t.tag.toLowerCase())) add(t.tag, "vorhanden"); });
+  const sender = new Set(((m.name || "") + " " + m.addr).toLowerCase().split(/[^\p{L}]+/u));
+  const freq = new Map();
+  for (const w of text.match(/\p{Lu}[\p{L}-]{4,}/gu) || []) {
+    if (STOP.has(w) || sender.has(w.toLowerCase())) continue;
+    freq.set(w, (freq.get(w) || 0) + 1);
+  }
+  [...freq].filter(([, n]) => n >= 4).sort((a, b) => b[1] - a[1]).slice(0, 3).forEach(([w]) => add(w, "stichwort"));
+  return out.slice(0, 6);
+}
+
+async function renderSuggestions() {
+  const id = state.current?.message.row.id;
+  const sugg = await suggestTags();
+  if (state.current?.message.row.id !== id) return; // inzwischen andere Mail geöffnet
+  const box = $("#a-suggest");
+  box.replaceChildren(...(sugg.length ? [
+    el("span", { text: "Vorschläge:" }),
+    ...sugg.map((s) => el("button", { class: "tag sug", title: { absender: "Hat dieser Absender sonst auch", vorhanden: "Bestehender Tag, passt zum Text", stichwort: "Häufiges Stichwort im Text" }[s.kind], text: "+ " + s.tag, onclick: () => assignTag(state.current.message.row, s.tag) })),
+  ] : []));
 }
 
 // Entscheidung für „Zu prüfen“

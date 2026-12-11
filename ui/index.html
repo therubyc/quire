@@ -62,9 +62,18 @@
   <section id="list-col" aria-label="Ausgaben">
     <header>
       <h2 id="list-title">Lesestapel</h2>
-      <input id="search" type="search" placeholder="Suchen …" aria-label="Suchen">
+      <div class="searchrow">
+        <input id="search" type="search" placeholder="Suchen …" aria-label="Suchen">
+        <button id="select-toggle" class="small" title="Mehrere Absender markieren, z. B. zum Abbestellen">Auswählen</button>
+      </div>
     </header>
     <div id="list"></div>
+    <div id="selbar" hidden>
+      <span id="sel-count"></span>
+      <button id="sel-all" class="small">Alle</button>
+      <button id="sel-unsub" class="danger">Abbestellen</button>
+      <button id="sel-done" class="small">Fertig</button>
+    </div>
   </section>
 
   <section id="reader-col" aria-label="Lesen">
@@ -87,6 +96,7 @@
           <option value="night">Nacht</option>
         </select>
       </label>
+      <label class="tb check" title="Entfernt Werbebanner, Anzeigen-Blöcke und Bilder bekannter Werbe- und Tracking-Dienste."><input id="adblock" type="checkbox"> Werbung blocken <span id="adcount" class="muted small"></span></label>
       <label class="tb check" title="Tracking-Pixel (1×1-Bilder) werden immer entfernt."><input id="images" type="checkbox"> Bilder laden</label>
     </div>
     <div id="reader-scroll">
@@ -101,6 +111,7 @@
         <h1 id="a-title"></h1>
         <p id="a-meta" class="muted small"></p>
         <div id="a-tags" class="tags"></div>
+        <div id="a-suggest" class="suggest"></div>
         <div id="fix" class="fix" hidden>
           <span id="fix-text" class="small muted"></span>
           <button id="fix-btn" class="small"></button>
@@ -120,6 +131,7 @@
   <button data-color="blue" style="background:#CFDDF0" aria-label="Blau"></button>
   <button id="unmark" class="x" hidden aria-label="Markierung entfernen">Entfernen</button>
 </div>
+<div id="modal" hidden><div class="dialog" role="dialog" aria-modal="true"><h3 id="m-title"></h3><div id="m-body"></div><div id="m-btns"></div></div></div>
 <div id="toast" hidden></div>
 
 <script src="app.js"></script>

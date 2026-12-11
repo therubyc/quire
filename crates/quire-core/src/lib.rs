@@ -6,6 +6,7 @@ pub mod mime;
 pub mod scanner;
 pub mod store;
 pub mod sync;
+pub mod unsub;
 
 pub type Result<T> = std::result::Result<T, String>;
 
