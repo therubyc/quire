@@ -1,0 +1,17 @@
+name: build
+on: { push: { branches: [main] }, workflow_dispatch: {} }
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install tauri-cli --version "^2" --locked
+      - run: cargo tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quire-windows
+          path: |
+            target/release/quire*.exe
+            target/release/bundle/**

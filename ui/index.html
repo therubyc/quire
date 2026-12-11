@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quire</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="paper">
+
+<!-- 1. Einmalig: Google-Zugangsdaten -->
+<main id="setup" class="center" hidden>
+  <div class="card">
+    <div class="logo"><svg width="30" height="30" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="3" width="16" height="20" rx="1.5"/><path d="M9 8h8M9 12h8M9 16h5"/></svg><span>Quire</span></div>
+    <h1>Einmal einrichten</h1>
+    <p class="muted">Quire liest dein Postfach nur lesend und nur auf diesem Gerät. Dafür brauchst du einen eigenen Google-Zugang (kostenlos, ca. 5 Minuten):</p>
+    <ol class="steps">
+      <li>In der <a href="https://console.cloud.google.com/projectcreate" data-ext>Google Cloud Console</a> ein Projekt anlegen.</li>
+      <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" data-ext>Gmail API</a> aktivieren.</li>
+      <li>Unter „OAuth-Zustimmungsbildschirm“: Typ <em>Extern</em>, deine Adresse als <em>Testnutzer</em> eintragen.</li>
+      <li>Unter <a href="https://console.cloud.google.com/apis/credentials" data-ext>Anmeldedaten</a> „OAuth-Client-ID“ → Typ <em>Desktop-App</em> erstellen.</li>
+      <li>Client-ID und Secret hier eintragen:</li>
+    </ol>
+    <label>Client-ID<input id="cid" autocomplete="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com"></label>
+    <label>Client-Secret<input id="csec" autocomplete="off" spellcheck="false" placeholder="GOCSPX-…"></label>
+    <p id="setup-err" class="error"></p>
+    <button id="save-creds" class="primary">Speichern und weiter</button>
+  </div>
+</main>
+
+<!-- 2. Anmelden -->
+<main id="login" class="center" hidden>
+  <div class="card narrow">
+    <div class="logo big"><svg width="40" height="40" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="3" width="16" height="20" rx="1.5"/><path d="M9 8h8M9 12h8M9 16h5"/></svg><span>Quire</span></div>
+    <h1 class="hero">Ein ruhiger Reader<br>nur für Newsletter.</h1>
+    <p class="muted">Quire sortiert Newsletter aus deinem Postfach in einen eigenen Lesestapel. Nur Lesezugriff, nichts wird verändert oder gesendet.</p>
+    <button id="sign-in" class="primary wide">Mit Google anmelden</button>
+    <p id="login-msg" class="muted small"></p>
+    <button id="change-creds" class="link small">Google-Zugangsdaten ändern</button>
+  </div>
+</main>
+
+<!-- 3. App -->
+<div id="app" hidden>
+  <aside id="side">
+    <div class="logo"><svg width="24" height="24" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="3" width="16" height="20" rx="1.5"/><path d="M9 8h8M9 12h8M9 16h5"/></svg><span>Quire</span></div>
+    <nav id="nav" aria-label="Bereiche"></nav>
+    <div class="side-head"><span>Tags</span></div>
+    <nav id="tag-nav" aria-label="Tags"></nav>
+    <div class="grow"></div>
+    <button class="navbtn" id="go-senders">Absender prüfen</button>
+    <button class="navbtn" id="go-highlights">Markierungen</button>
+    <button id="sync" class="navbtn sync">Jetzt abgleichen</button>
+    <div id="sync-info" class="small muted"></div>
+    <div class="side-links">
+      <button id="resort" class="link small" title="Ordnet alle Mails der letzten 30 Tage mit der aktuellen Erkennung neu ein. Deine Entscheidungen bleiben.">Neu einordnen</button>
+      <button id="export" class="link small" title="Speichert Merkmale der Absender (ohne Mailtexte) als Datei, zum Prüfen der Erkennung.">Export für Auswertung</button>
+      <button id="sign-out" class="link small">Abmelden</button>
+    </div>
+  </aside>
+
+  <section id="list-col" aria-label="Ausgaben">
+    <header>
+      <h2 id="list-title">Lesestapel</h2>
+      <input id="search" type="search" placeholder="Suchen …" aria-label="Suchen">
+    </header>
+    <div id="list"></div>
+  </section>
+
+  <section id="reader-col" aria-label="Lesen">
+    <div id="toolbar">
+      <label class="tb">Schrift
+        <select id="font">
+          <option value="Newsreader">Newsreader</option>
+          <option value="Cormorant Garamond">Cormorant Garamond</option>
+          <option value="Inter">Inter</option>
+          <option value="Georgia">Georgia</option>
+        </select>
+      </label>
+      <label class="tb">Größe <input id="size" type="range" min="15" max="26" step="1"></label>
+      <label class="tb">Breite <input id="width" type="range" min="480" max="900" step="20"></label>
+      <label class="tb">Hintergrund
+        <select id="theme">
+          <option value="paper">Papier</option>
+          <option value="sepia">Sepia</option>
+          <option value="white">Weiß</option>
+          <option value="night">Nacht</option>
+        </select>
+      </label>
+      <label class="tb check" title="Tracking-Pixel (1×1-Bilder) werden immer entfernt."><input id="images" type="checkbox"> Bilder laden</label>
+    </div>
+    <div id="reader-scroll">
+      <div id="empty" class="empty">Wähle links eine Ausgabe.</div>
+      <article id="article" hidden>
+        <div id="decide" class="decide" hidden>
+          <span>Ist das ein Newsletter, den du lesen willst?</span>
+          <button id="yes" class="primary">Ja, in den Stapel</button>
+          <button id="no">Nein, ignorieren</button>
+        </div>
+        <p id="a-from" class="eyebrow"></p>
+        <h1 id="a-title"></h1>
+        <p id="a-meta" class="muted small"></p>
+        <div id="a-tags" class="tags"></div>
+        <div id="fix" class="fix" hidden>
+          <span id="fix-text" class="small muted"></span>
+          <button id="fix-btn" class="small"></button>
+        </div>
+        <div id="body" class="body"></div>
+      </article>
+    </div>
+  </section>
+
+  <section id="panel" hidden></section>
+</div>
+
+<div id="palette" hidden>
+  <button data-color="yellow" style="background:#F2E3A6" aria-label="Gelb"></button>
+  <button data-color="green" style="background:#CFE3D3" aria-label="Grün"></button>
+  <button data-color="pink" style="background:#F1D2CB" aria-label="Rosa"></button>
+  <button data-color="blue" style="background:#CFDDF0" aria-label="Blau"></button>
+  <button id="unmark" class="x" hidden aria-label="Markierung entfernen">Entfernen</button>
+</div>
+<div id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
