@@ -61,15 +61,16 @@ pub fn unsubscribe(header: &str, post_header: &str) -> Result<Outcome> {
         if one_click(post_header) {
             let client = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(20))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(err)?;
-            let resp = client
+            // Schlägt die Anfrage fehl, bleibt der Link zum Bestätigen im Browser.
+            let sent = client
                 .post(&url)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body("List-Unsubscribe=One-Click")
-                .send()
-                .map_err(err)?;
-            if resp.status().is_success() {
+                .send();
+            if matches!(&sent, Ok(r) if r.status().is_success()) {
                 return Ok(Outcome::Done);
             }
         }

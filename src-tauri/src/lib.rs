@@ -197,9 +197,27 @@ async fn unsubscribe_senders(state: State<'_, AppState>, addrs: Vec<String>) -> 
     let store = state.store.clone();
     blocking(move || {
         let mut out = Vec::new();
+        let mut conn: Option<gmail::Gmail> = None;
         for addr in addrs {
-            let r = match store.unsub_headers(&addr) {
-                None => json!({"addr": addr, "result": "nodata"}),
+            // Fehlen die Abmelde-Header (Mail wurde vor diesem Update abgeglichen), jetzt nachladen.
+            let mut found = store.unsub_headers(&addr);
+            if found.is_none() {
+                if let Some(id) = store.latest_id(&addr) {
+                    if conn.is_none() {
+                        conn = gmail::Gmail::connect(&store).ok();
+                    }
+                    if let Some(meta) = conn.as_ref().and_then(|g| g.metadata(&id).ok()) {
+                        let h = meta.headers.get("list-unsubscribe").cloned().unwrap_or_default();
+                        let p = meta.headers.get("list-unsubscribe-post").cloned().unwrap_or_default();
+                        if !h.is_empty() {
+                            store.set_unsub(&id, &h, &p)?;
+                            found = Some((h, p));
+                        }
+                    }
+                }
+            }
+            let r = match found {
+                None => json!({"addr": addr, "result": "none"}),
                 Some((h, post)) => match unsub::unsubscribe(&h, &post) {
                     Ok(Outcome::Done) => {
                         store.mark_unsubscribed(&addr, "auto")?;
@@ -219,6 +237,17 @@ async fn unsubscribe_senders(state: State<'_, AppState>, addrs: Vec<String>) -> 
 }
 
 /// Der Nutzer hat die Abmeldung im Browser/Mailprogramm selbst erledigt.
+/// Alle Mails eines Absenders für die Leiste rechts.
+#[tauri::command]
+fn sender_messages(state: State<AppState>, addr: String) -> CmdResult<Vec<Value>> {
+    Ok(state
+        .store
+        .sender_messages(&addr)?
+        .into_iter()
+        .map(|(id, subject, received, read, status)| json!({"id": id, "subject": subject, "received": received, "read": read, "status": status}))
+        .collect())
+}
+
 #[tauri::command]
 fn confirm_unsubscribed(state: State<AppState>, addr: String) -> CmdResult<()> {
     state.store.mark_unsubscribed(&addr, "manual")
@@ -290,6 +319,7 @@ pub fn run() {
             sender_tags,
             unsubscribe_senders,
             confirm_unsubscribed,
+            sender_messages,
             add_highlight,
             delete_highlight,
             all_highlights,

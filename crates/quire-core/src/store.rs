@@ -497,6 +497,33 @@ impl Store {
             .flatten()
     }
 
+    /// Alle Mails eines Absenders (jeder Status), neueste zuerst: (id, Betreff, Datum, gelesen, Status).
+    pub fn sender_messages(&self, addr: &str) -> Result<Vec<(String, String, i64, bool, String)>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, COALESCE(subject,''), COALESCE(received,0), COALESCE(read,0), status FROM messages WHERE addr=?1 ORDER BY received DESC LIMIT 300")
+            .map_err(err)?;
+        let rows = st
+            .query_map([addr], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?)))
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    pub fn latest_id(&self, addr: &str) -> Option<String> {
+        self.c()
+            .query_row("SELECT id FROM messages WHERE addr=?1 ORDER BY received DESC LIMIT 1", [addr], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_unsub(&self, id: &str, unsub: &str, post: &str) -> Result<()> {
+        self.c()
+            .execute("UPDATE messages SET unsub=?2, unsub_post=?3 WHERE id=?1", params![id, unsub, post])
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn mark_unsubscribed(&self, addr: &str, how: &str) -> Result<()> {
         self.c()
             .execute(

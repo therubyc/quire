@@ -237,7 +237,7 @@ function renderSide() {
   $("#nav").replaceChildren(
     ...Object.entries(STATUS).map(([key, meta]) => {
       const c = counts[key];
-      const n = ["stapel", "getaggt", "ungetaggt"].includes(key) ? c?.unread ?? 0 : c?.total ?? 0;
+      const n = key === "stapel" ? c?.unread ?? 0 : c?.total ?? 0;
       return el("button", {
         class: "navitem" + (state.view === key && !state.tag && !panelOpen ? " active" : ""),
         onclick: () => { state.view = key; state.tag = null; closePanel(); loadList(); renderSide(); },
@@ -354,6 +354,52 @@ async function assignTag(row, rawTag, { silent = false } = {}) {
   if (state.current) renderTags();
 }
 
+// --- Absender-Leiste rechts: alle Ausgaben dieses Absenders ------------------------------------
+
+function showSenderBar(on) {
+  $("#sender-col").hidden = !on;
+  $("#app").classList.toggle("has-sender", on);
+}
+
+function cadence(dates) {
+  if (dates.length < 2) return "bisher nur eine Ausgabe";
+  const gaps = dates.slice(1).map((d, i) => (dates[i] - d) / 86400).sort((a, b) => a - b);
+  const med = gaps[Math.floor(gaps.length / 2)];
+  if (med < 1.5) return "täglich";
+  if (med < 4) return `alle ${Math.round(med)} Tage`;
+  if (med < 10) return "wöchentlich";
+  if (med < 20) return "alle zwei Wochen";
+  if (med < 45) return "monatlich";
+  return `alle ${Math.round(med / 30)} Monate`;
+}
+
+async function renderSenderBar() {
+  const m = state.current?.message.row;
+  if (!m) return showSenderBar(false);
+  const rows = await call("sender_messages", { addr: m.addr });
+  if (state.current?.message.row.id !== m.id) return;
+  showSenderBar(true);
+  const dates = rows.map((r) => r.received).filter(Boolean);
+  const first = dates.length ? new Date(Math.min(...dates) * 1000) : null;
+  const unsubbed = (state.status.unsubscribed || []).includes(m.addr);
+  const unread = rows.filter((r) => !r.read && r.status === "stapel").length;
+  const fmt = (d) => d.toLocaleDateString("de-DE", { day: "numeric", month: "short", year: "2-digit" });
+  $("#sender-col").replaceChildren(
+    el("h3", { text: m.name || m.addr }),
+    el("div", { class: "facts" },
+      el("div", {}, el("b", { text: `${rows.length} Ausgabe${rows.length === 1 ? "" : "n"}` }), first ? ` seit ${fmt(first)}` : ""),
+      el("div", {}, "Rhythmus: ", el("b", { text: cadence(dates) })),
+      unread ? el("div", { text: `${unread} ungelesen` }) : null,
+      unsubbed ? el("div", { text: "Abbestellt" }) : null,
+      el("div", { text: m.addr })),
+    unsubbed ? null : el("button", { class: "unsubbtn", text: "Newsletter abbestellen", onclick: () => unsubscribeFlow(new Map([[m.addr, m.name || m.addr]])) }),
+    ...rows.map((r) =>
+      el("button", { class: "sm" + (r.id === m.id ? " cur" : "") + (r.status !== "stapel" ? " other" : ""), onclick: () => openMessage(r.id) },
+        decodeEntities(r.subject) || "(ohne Betreff)",
+        el("small", { text: new Date(r.received * 1000).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: "numeric" }) + (r.read ? "" : " · ungelesen") })))
+  );
+}
+
 // --- Auswahl & Abbestellen ---------------------------------------------------------------------
 
 function toggleSelect(id) {
@@ -382,6 +428,10 @@ $("#sel-all").onclick = () => {
 $("#sel-unsub").onclick = async () => {
   const bySender = new Map();
   state.list.filter((m) => state.selected.has(m.id)).forEach((m) => bySender.set(m.addr, m.name || m.addr));
+  await unsubscribeFlow(bySender);
+};
+
+async function unsubscribeFlow(bySender) {
   const ok = await modal(`${bySender.size} Newsletter abbestellen?`, [
     el("p", { class: "muted", text: "Quire meldet diese Absender über den Abmelde-Link in ihren Mails ab. Das lässt sich nicht rückgängig machen." }),
     el("ul", {}, [...bySender].map(([addr, name]) => el("li", { text: `${name} (${addr})` }))),
@@ -395,14 +445,15 @@ $("#sel-unsub").onclick = async () => {
   state.selected.clear();
   await refreshStatus();
   await loadList();
-};
+  if (state.current) renderSenderBar();
+}
 
 async function showUnsubResults(results, names) {
   const nm = (a) => names.get(a) || a;
   const done = results.filter((r) => r.result === "done");
   const manual = results.filter((r) => r.result === "browser" || r.result === "mailto");
   const failed = results.filter((r) => !["done", "browser", "mailto"].includes(r.result));
-  const why = { nodata: "keine Abmelde-Info gespeichert (einmal „Neu einordnen“ ausführen)", none: "bietet keine Abmeldung an", error: "Anfrage fehlgeschlagen" };
+  const why = { none: "die Mails enthalten keinen Abmelde-Link", error: "Anfrage fehlgeschlagen" };
   const body = [
     done.length ? el("p", { text: `✓ Automatisch abbestellt: ${done.map((r) => nm(r.addr)).join(", ")}` }) : null,
     manual.length ? el("p", { class: "muted", text: "Diese Absender wollen eine Bestätigung von dir. Öffnen, dort abschicken, dann „Erledigt“:" }) : null,
@@ -449,6 +500,7 @@ async function openMessage(id) {
   state.rawHtml = res.message.html;
   renderBody();
   renderTags();
+  renderSenderBar();
   const row = state.list.find((x) => x.id === id);
   if (row) row.read = true;
   document.querySelectorAll("#list .item").forEach((i) => {
@@ -473,6 +525,7 @@ function renderFix() {
     toast(toIgnore ? `${m.name || m.addr} wird künftig ignoriert.` : `${m.name || m.addr} landet künftig im Stapel.`);
     state.current = null;
     $("#article").hidden = true;
+    showSenderBar(false);
     $("#empty").hidden = false;
     await refreshStatus();
     await loadList();
@@ -629,6 +682,7 @@ async function decide(yes) {
   $("#decide").hidden = true;
   state.current = null;
   $("#article").hidden = true;
+  showSenderBar(false);
   $("#empty").hidden = false;
   await refreshStatus();
   await loadList();
